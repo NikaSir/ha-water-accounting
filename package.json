@@ -1,6 +1,6 @@
 {
   "name": "ha-water-accounting",
-  "version": "0.3.0-beta005",
+  "version": "0.3.0-beta006",
   "private": true,
   "type": "module",
   "scripts": {
