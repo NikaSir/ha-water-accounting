@@ -3,9 +3,9 @@
 ## Current repository state
 
 - `main` is the canonical source branch, and accepted changes reach it through reviewed pull requests after required checks pass.
-- The integration and UI version in `main` is [`0.3.0-beta005`](../custom_components/water_accounting/manifest.json). It adds manual exclusion of confirmed zero-volume regeneration records from water accounting. Water Treatment has a separate repository and installation.
+- The integration and UI version in this source tree is [`0.3.0-beta006`](../custom_components/water_accounting/manifest.json). It adds gap markers and interval details to the consumption chart and adapts layout to the Home Assistant panel width. Water Treatment has a separate repository and installation.
 - Commit-based delivery from `main` is supported. Confirm availability and the installed commit in the target Home Assistant instance when accepting an update.
-- GitHub Releases contains the historical [`0.3.0-beta001` prerelease](https://github.com/NikaSir/ha-water-accounting/releases/tag/0.3.0-beta001). The `0.3.0-beta005` version is available from `main`.
+- GitHub Releases contains the historical [`0.3.0-beta001` prerelease](https://github.com/NikaSir/ha-water-accounting/releases/tag/0.3.0-beta001). The HACS branch-based installation tracks the accepted commit on `main`.
 
 ## Acceptance gate
 

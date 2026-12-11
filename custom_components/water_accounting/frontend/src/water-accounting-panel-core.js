@@ -2,7 +2,7 @@
 
 const WATER_APP = Object.freeze({
   title: "Учёт воды",
-  uiVersion: "0.3.0-beta005",
+  uiVersion: "0.3.0-beta006",
   preferredView: "overview",
   safeReturnRoute: "/home/overview",
   tabs: [
@@ -141,6 +141,8 @@ class NikaSWaterAccountingPanel extends HTMLElement {
     this._period = loadStoredChoice(PERIOD_STORAGE_KEY, VALID_PERIODS, "24h");
     this._views = new Map();
     this._statsLoads = new Map();
+    this._chartSelection = new Map();
+    this._displayedChart = null;
     this._statsPool = new WaterTaskPool(2);
     this._overviewStatsRequested = false;
     this._refreshing = false;
@@ -289,7 +291,27 @@ class NikaSWaterAccountingPanel extends HTMLElement {
         this._activateView(button.dataset.view, true);
       } else if (button.dataset.period) {
         this._selectPeriod(button.dataset.period);
+      } else if (button.dataset.chartBucket != null) {
+        this._selectChartBucket(button, { reveal: true });
+      } else if (button.dataset.chartStep) {
+        this._stepChartBucket(Number(button.dataset.chartStep));
       }
+    });
+    this.shadowRoot.addEventListener("keydown", (event) => {
+      const button = event.target.closest?.("[data-chart-bucket]");
+      if (!button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const buckets = button.parentElement.children;
+      const index = Number(button.dataset.index);
+      const next = {
+        ArrowLeft: Math.max(0, index - 1),
+        ArrowRight: Math.min(buckets.length - 1, index + 1),
+        Home: 0,
+        End: buckets.length - 1,
+      };
+      if (!Object.hasOwn(next, event.key)) return;
+      event.preventDefault();
+      this._selectChartBucket(buckets[next[event.key]]);
+      buckets[next[event.key]].focus({ preventScroll: true });
     });
 
     this.shadowRoot.addEventListener("pointerdown", (event) => this._beginHold(event));
@@ -507,7 +529,8 @@ class NikaSWaterAccountingPanel extends HTMLElement {
       + '<p class="statistics-coverage" data-stat-coverage>Только завершённые часы</p>'
       + '<article class="card chart-card">'
       + '<div class="chart-heading"><div><p class="eyebrow">Динамика</p><h2>Расход по интервалам</h2></div>'
-      + '<div class="chart-legend"><span class="drinking">Питьевая</span><span class="irrigation">Полив</span></div></div>'
+      + '<div class="chart-legend"><span class="drinking">Питьевая</span><span class="irrigation">Полив</span>'
+      + '<span class="gap">Нет данных</span></div></div>'
       + '<div class="chart-host" data-chart-host><div class="chart-state">Загрузка статистики…</div></div>'
       + '</article>';
   }
@@ -1084,68 +1107,146 @@ class NikaSWaterAccountingPanel extends HTMLElement {
       this._setText("[data-stat-irrigation]", "—", root);
       this._setText("[data-stat-total]", "—", root);
       this._setText("[data-stat-coverage]", "Загрузка часовой статистики…", root);
-      if (host && host.dataset.renderState !== "loading") {
+      const refreshingChart = this._refreshing && host?.dataset.chartPeriod === this._period
+        && host.querySelector(".bar-chart");
+      if (refreshingChart) {
+        host.setAttribute("aria-busy", "true");
+      } else if (host && host.dataset.renderState !== "loading") {
+        this._displayedChart = null;
+        host.removeAttribute("aria-busy");
         host.dataset.renderState = "loading";
         host.innerHTML = '<div class="chart-state">Загрузка статистики…</div>';
       }
       return;
     }
+    host?.removeAttribute("aria-busy");
     if (load.status === "error") {
       this._setText("[data-stat-drinking]", "—", root);
       this._setText("[data-stat-irrigation]", "—", root);
       this._setText("[data-stat-total]", "—", root);
       this._setText("[data-stat-coverage]", "Recorder недоступен", root);
       if (host && host.dataset.renderState !== "error") {
+        this._displayedChart = null;
         host.dataset.renderState = "error";
         host.innerHTML = '<div class="chart-state error">Recorder недоступен</div>';
       }
       return;
     }
     const result = load.result;
+    this._displayedChart = result;
     this._setText("[data-stat-drinking]", this._formatVolume(result.drinking), root);
     this._setText("[data-stat-irrigation]", this._formatVolume(result.irrigation), root);
     this._setText("[data-stat-total]", this._formatVolume(result.total), root);
     this._setText("[data-stat-coverage]", this._coverageText(result), root);
     const signature = this._period + ":" + JSON.stringify(result.buckets);
     if (host && host.dataset.renderState !== signature) {
+      const active = host.dataset.chartPeriod === this._period ? this.shadowRoot.activeElement : null;
+      const step = active?.dataset.chartStep;
+      const restoreBucketFocus = active?.matches("[data-chart-bucket]");
       host.dataset.renderState = signature;
+      host.dataset.chartPeriod = this._period;
       host.innerHTML = this._chartMarkup(result);
+      if (step) {
+        host.querySelector('[data-chart-step="' + step + '"]')?.focus({ preventScroll: true });
+      } else if (restoreBucketFocus) {
+        host.querySelector('[data-chart-bucket][tabindex="0"]')?.focus({ preventScroll: true });
+      }
     }
   }
 
   _chartMarkup(result) {
-    const buckets = result.buckets || [];
-    const values = [];
-    buckets.forEach((bucket) => {
-      if (Number.isFinite(bucket.drinking)) values.push(bucket.drinking);
-      if (Number.isFinite(bucket.irrigation)) values.push(bucket.irrigation);
-    });
-    if (!values.length) return '<div class="chart-state">'
-      + (result.status === "partial" ? "Неполные данные: нет полностью покрытых интервалов" : "Нет подтверждённых записей за выбранный период")
-      + '</div>';
-    const max = Math.max.apply(null, values.concat([0.000001]));
-    const definition = result.definition;
-    const labelEvery = Math.max(1, Math.ceil(buckets.length / 6));
-    let bars = '<div class="bar-chart" style="--bucket-count:' + buckets.length + '">';
+    const { buckets, definition } = result;
+    if (!buckets.length) return '<div class="chart-state">Нет подтверждённых записей за выбранный период</div>';
+    const max = buckets.reduce((value, bucket) =>
+      Math.max(value, bucket.drinking ?? 0, bucket.irrigation ?? 0), 0.000001);
+    const remembered = buckets.findIndex((bucket) => bucket.start === this._chartSelection.get(this._period));
+    const selected = remembered < 0 ? buckets.length - 1 : remembered;
+    let bars = '<div class="bar-chart" role="group" aria-label="Интервалы расхода" style="--bucket-count:' + buckets.length + '">';
     buckets.forEach((bucket, index) => {
-      const drinkingHeight = Number.isFinite(bucket.drinking) ? Math.max(1, bucket.drinking / max * 100) : 0;
-      const irrigationHeight = Number.isFinite(bucket.irrigation) ? Math.max(1, bucket.irrigation / max * 100) : 0;
-      const label = index % labelEvery === 0 || index === buckets.length - 1
-        ? this._bucketLabel(bucket.start, definition.period)
-        : "";
-      bars += '<div class="bar-bucket" title="' + escapeHtml(this._bucketTitle(bucket, definition.period)) + '">'
-        + '<div class="bars"><i class="drinking" style="height:' + drinkingHeight.toFixed(2) + '%"></i>'
-        + '<i class="irrigation" style="height:' + irrigationHeight.toFixed(2) + '%"></i></div>'
-        + '<span>' + escapeHtml(label) + '</span></div>';
+      const active = index === selected;
+      const label = escapeHtml(this._bucketTitle(bucket, definition));
+      bars += '<button type="button" class="bar-bucket" data-chart-bucket data-index="' + index
+        + '" tabindex="' + (active ? "0" : "-1") + '" aria-pressed="' + active
+        + '" aria-controls="water-chart-details" aria-label="' + label + '">'
+        + '<span class="bars" aria-hidden="true">'
+        + this._chartBarMarkup("drinking", bucket.drinking, max)
+        + this._chartBarMarkup("irrigation", bucket.irrigation, max) + '</span></button>';
     });
-    bars += '</div>';
-    return bars;
+    const selectedBucket = buckets[selected];
+    return bars + '</div>' + this._chartAxisMarkup(buckets, definition.period)
+      + '<div id="water-chart-details" class="chart-detail" data-chart-detail>'
+      + '<div class="chart-detail-summary" role="status" aria-atomic="true">'
+      + '<strong class="chart-detail-interval">' + escapeHtml(this._bucketInterval(selectedBucket, definition)) + '</strong>'
+      + '<span class="chart-detail-value">Питьевая: <span data-detail-value="drinking">'
+      + escapeHtml(this._chartBucketValue(selectedBucket, "drinking")) + '</span></span>'
+      + '<span class="chart-detail-value">Полив: <span data-detail-value="irrigation">'
+      + escapeHtml(this._chartBucketValue(selectedBucket, "irrigation")) + '</span></span></div>'
+      + '<div class="chart-detail-nav">'
+      + '<button type="button" data-chart-step="-1" aria-label="Предыдущий интервал" aria-disabled="' + (selected === 0)
+      + '"><ha-icon icon="mdi:chevron-left" aria-hidden="true"></ha-icon></button>'
+      + '<button type="button" data-chart-step="1" aria-label="Следующий интервал" aria-disabled="' + (selected === buckets.length - 1)
+      + '"><ha-icon icon="mdi:chevron-right" aria-hidden="true"></ha-icon></button></div></div>';
+  }
+
+  _chartBarMarkup(kind, value, max) {
+    const state = value == null ? " missing" : value === 0 ? " zero" : "";
+    const height = value == null ? 0 : Math.max(1, value / max * 100);
+    return '<i class="' + kind + state + '" style="height:' + height.toFixed(2) + '%"></i>';
+  }
+
+  _chartAxisMarkup(buckets, period) {
+    const count = Math.min(5, buckets.length);
+    let labels = '<div class="chart-axis" aria-hidden="true">';
+    for (let tick = 0; tick < count; tick += 1) {
+      const index = count === 1 ? 0 : Math.round(tick * (buckets.length - 1) / (count - 1));
+      const position = (index + 0.5) / buckets.length * 100;
+      const edge = count === 1 ? "" : tick === 0 ? " first" : tick === count - 1 ? " last" : "";
+      labels += '<span class="chart-axis-label' + edge + '" style="--position:' + position.toFixed(2) + '%">'
+        + escapeHtml(this._bucketLabel(buckets[index].start, period)) + '</span>';
+    }
+    return labels + '</div>';
+  }
+
+  _selectChartBucket(button, { reveal = false } = {}) {
+    const result = this._displayedChart;
+    const index = Number(button.dataset.index);
+    const bucket = result?.buckets[index];
+    if (!bucket) return;
+    this._chartSelection.set(this._period, bucket.start);
+    const plot = button.parentElement;
+    const previous = plot.querySelector('[aria-pressed="true"]');
+    if (previous !== button) {
+      previous?.setAttribute("aria-pressed", "false");
+      if (previous) previous.tabIndex = -1;
+      button.setAttribute("aria-pressed", "true");
+      button.tabIndex = 0;
+    }
+    const details = plot.parentElement.querySelector("[data-chart-detail]");
+    this._setText(".chart-detail-interval", this._bucketInterval(bucket, result.definition), details);
+    this._setText('[data-detail-value="drinking"]', this._chartBucketValue(bucket, "drinking"), details);
+    this._setText('[data-detail-value="irrigation"]', this._chartBucketValue(bucket, "irrigation"), details);
+    details.querySelector('[data-chart-step="-1"]').setAttribute("aria-disabled", String(index === 0));
+    details.querySelector('[data-chart-step="1"]').setAttribute("aria-disabled", String(index === result.buckets.length - 1));
+    if (reveal) {
+      const viewport = this.shadowRoot.querySelector(".canvas-viewport");
+      if (!viewport.classList.contains("zoomed")) {
+        const overflow = details.getBoundingClientRect().bottom - viewport.getBoundingClientRect().bottom + 8;
+        if (overflow > 0) viewport.scrollTop += Math.ceil(overflow);
+      }
+    }
+  }
+
+  _stepChartBucket(step) {
+    const selected = this._views.get("consumption")?.querySelector('[data-chart-bucket][aria-pressed="true"]');
+    if (!selected) return;
+    const next = selected.parentElement.children[Number(selected.dataset.index) + step];
+    if (next) this._selectChartBucket(next);
   }
 
   _bucketLabel(timestamp, period) {
     const date = new Date(Number(timestamp));
     if (period === "hour") {
-      return new Intl.DateTimeFormat("ru", { hour: "2-digit" }).format(date);
+      return new Intl.DateTimeFormat("ru", { hour: "2-digit", hourCycle: "h23" }).format(date);
     }
     if (period === "month") {
       return new Intl.DateTimeFormat("ru", { month: "short" }).format(date).replace(".", "");
@@ -1153,10 +1254,31 @@ class NikaSWaterAccountingPanel extends HTMLElement {
     return new Intl.DateTimeFormat("ru", { day: "2-digit", month: "2-digit" }).format(date);
   }
 
-  _bucketTitle(bucket, period) {
-    return this._bucketLabel(bucket.start, period) + ": питьевая "
-      + (bucket.drinking == null ? "— (нет полных данных)" : this._formatVolume(bucket.drinking))
-      + ", полив " + (bucket.irrigation == null ? "— (нет полных данных)" : this._formatVolume(bucket.irrigation));
+  _bucketInterval(bucket, definition) {
+    const start = new Date(Math.max(bucket.start, definition.start.getTime()));
+    const bucketStart = new Date(bucket.start);
+    const year = bucketStart.getFullYear();
+    const month = bucketStart.getMonth();
+    let bucketEnd = bucket.start + STATISTICS_HOUR_MS;
+    if (definition.period === "day") bucketEnd = new Date(year, month, bucketStart.getDate() + 1).getTime();
+    if (definition.period === "month") bucketEnd = new Date(year, month + 1, 1).getTime();
+    const end = new Date(Math.min(bucketEnd, definition.end.getTime()));
+    const dateFormat = new Intl.DateTimeFormat("ru", { dateStyle: "short" });
+    const timeFormat = new Intl.DateTimeFormat("ru", { timeStyle: "short" });
+    const startDate = dateFormat.format(start);
+    const endDate = dateFormat.format(end);
+    return startDate + ", " + timeFormat.format(start) + " – "
+      + (endDate === startDate ? "" : endDate + ", ") + timeFormat.format(end);
+  }
+
+  _chartBucketValue(bucket, kind) {
+    if (Number.isFinite(bucket[kind])) return this._formatVolume(bucket[kind]);
+    return "— (нет полных данных, " + bucket.coverage[kind] + "/" + bucket.coverage.expected + " ч)";
+  }
+
+  _bucketTitle(bucket, definition) {
+    return this._bucketInterval(bucket, definition) + ". Питьевая "
+      + this._chartBucketValue(bucket, "drinking") + ", полив " + this._chartBucketValue(bucket, "irrigation");
   }
 
   _setRefreshVisual(state) {

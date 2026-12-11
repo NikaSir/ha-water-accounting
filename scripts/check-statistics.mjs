@@ -20,6 +20,7 @@ const IRRIGATION = "sensor.test_irrigation";
 class NodeMock {
   constructor() {
     this.nodes = new Map();
+    this.attributes = new Map();
     this.dataset = {};
     this.textContent = "";
     this.innerHTML = "";
@@ -28,6 +29,8 @@ class NodeMock {
   querySelector(selector) { return this.nodes.get(selector) ?? null; }
   querySelectorAll(selector) { return this.nodes.has(selector) ? [this.nodes.get(selector)] : []; }
   add(selector, node = new NodeMock()) { this.nodes.set(selector, node); return node; }
+  setAttribute(name, value) { this.attributes.set(name, value); }
+  removeAttribute(name) { this.attributes.delete(name); }
 }
 
 class HTMLElementMock {
@@ -383,7 +386,7 @@ test("a period with no usable records renders empty rather than a zero total", (
   assert.equal(snapshot.dataset.state, "empty");
   assert.equal(snapshot.querySelector("[data-snapshot-total]").textContent, "Нет записей");
   assert.equal(consumption.querySelector("[data-stat-total]").textContent, "—");
-  assert.match(chart.innerHTML, /Нет/);
+  assert.equal((chart.innerHTML.match(/class="(?:drinking|irrigation) missing"/g) || []).length, 8);
 });
 
 test("chart retains common missing intervals without claiming zero use", () => {
@@ -394,10 +397,22 @@ test("chart retains common missing intervals without claiming zero use", () => {
   const chart = panel._chartMarkup(result);
   assert.equal((chart.match(/class="bar-bucket"/g) || []).length, 4);
   for (const index of [1, 2]) {
-    const title = panel._bucketTitle(result.buckets[index], "hour");
-    assert.match(title, /питьевая —.*полив —/);
+    const title = panel._bucketTitle(result.buckets[index], result.definition);
+    assert.match(title, /Питьевая —.*полив —/);
     assert.doesNotMatch(title, /\b0(?:[,.]0+)?\s*(?:л|м³)/);
   }
+});
+
+test("chart marks a missing series separately from confirmed zero at the same hour", () => {
+  const panel = makePanel();
+  const result = normalize(series([0, 0, 0, 0]), series([1, 1, 1, null]));
+  const chart = panel._chartMarkup(result);
+  const selected = chart.match(/<button[^>]+aria-pressed="true"[^>]+>.*?<\/button>/)?.[0];
+  assert.match(selected, /class="drinking zero" style="height:1.00%"/);
+  assert.match(selected, /class="irrigation missing" style="height:0.00%"/);
+  assert.match(chart, /class="chart-detail-interval">15\.01\.2026, 03:00 – 04:00</);
+  assert.match(chart, /data-detail-value="drinking">0,0 л</);
+  assert.match(chart, /data-detail-value="irrigation">— \(нет полных данных, 0\/1 ч\)</);
 });
 
 test("equal totals with shifted hourly values still redraw the chart", () => {
