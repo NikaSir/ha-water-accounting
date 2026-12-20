@@ -1,0 +1,58 @@
+{
+  "schema": "nikas-branch-archive-v1",
+  "repository": "NikaSir/ha-water-accounting",
+  "created_date": "2026-12-20",
+  "group": "B",
+  "archive_branch": "archive/group-b-2026-12-20",
+  "warning": "Архив исходных Git-коммитов. Не сливать с main. Не удалять без независимого git bundle.",
+  "branches": [
+    {
+      "name": "chore/nikas-brand-refresh-20260902",
+      "sha": "880b1f5868ff4f562d6a74483677ae8229251397",
+      "merged_pr": 2,
+      "squash_merge_sha": "8f73632eedc1eb2bb103fdc1cc22ae9ca39dc208"
+    },
+    {
+      "name": "codex/fleet-maintenance-20260914",
+      "sha": "864396f164767e207fd1f5f8276b2527981671ae",
+      "merged_pr": 8,
+      "squash_merge_sha": "16638bb52262f0780fc7add44aba4a32a05e4bd9"
+    },
+    {
+      "name": "codex/hierarchical-title-navigation",
+      "sha": "53293b61969475722f325014fcba4b0f7302c965",
+      "merged_pr": 7,
+      "squash_merge_sha": "bece25db3f73f2a4b2b9a116c69a20baf9f20b05"
+    },
+    {
+      "name": "feat/unified-integration-icon-20260902",
+      "sha": "1e57d955d6a35436ea0432cf1a5d419e793573bb",
+      "merged_pr": 1,
+      "squash_merge_sha": "898ef546aa08dce8270fa3579f425b4e43906dc5"
+    },
+    {
+      "name": "fix/a18-statistics-coverage",
+      "sha": "17556b531d8ea55ec478bcd71c5a541b9e2dd5e4",
+      "merged_pr": 4,
+      "squash_merge_sha": "b2dbeb6a48841d4aacbe9ba8cb5646755459d120"
+    },
+    {
+      "name": "fix/a19-standard-v22",
+      "sha": "7e66d4e9767cb227654dfbf338f0c20ee4865b69",
+      "merged_pr": 5,
+      "squash_merge_sha": "9f9bffd3db845374e8211baea9dbe843acc7332b"
+    },
+    {
+      "name": "fix/hacs-topics-validation",
+      "sha": "596865e41fc82bad9e9e313b7353a19881cc3d59",
+      "merged_pr": 6,
+      "squash_merge_sha": "7251a44aceeda16bc23c41ff111c241a643c0961"
+    },
+    {
+      "name": "fix/house-v13-return-route-20260908",
+      "sha": "cd8de3b6532d47b4482f27e12d49fb3be0c00c5f",
+      "merged_pr": 3,
+      "squash_merge_sha": "40b4be1d5b5dc3bf74dfe67f07d21e4662b0b6cb"
+    }
+  ]
+}
