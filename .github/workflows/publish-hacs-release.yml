@@ -1,0 +1,95 @@
+name: Publish explicitly requested HACS release
+on:
+  workflow_run:
+    workflows: [Integration validation, Repository checks]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: nikas-hacs-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Require both validation workflows
+        id: gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$HEAD_SHA&event=push&per_page=100")
+          if jq -e 'all(["Integration validation","Repository checks"][]; . as $name | $runs.workflow_runs | map(select(.name == $name)) | sort_by(.run_number) | last | .status == "completed" and .conclusion == "success")' --argjson runs "$runs" <<< '{}' >/dev/null; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Waiting for both main CI workflows to pass"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.gates.outputs.ready == 'true'
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate explicit release request
+        id: request
+        if: steps.gates.outputs.ready == 'true'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          from pathlib import Path
+          req = json.loads(Path('.nikas-release-request.json').read_text())
+          manifest_path = 'custom_components/water_accounting/manifest.json'
+          manifest = json.loads(Path(manifest_path).read_text())
+          version = req['version']
+          sha = req['source_sha']
+          if not re.fullmatch(r'\d+\.\d+\.\d+(?:-beta\d{3})?', version) or not re.fullmatch(r'[0-9a-f]{40}', sha):
+              raise SystemExit('Invalid request version or SHA')
+          if not isinstance(req['prerelease'], bool) or req['prerelease'] != ('-beta' in version):
+              raise SystemExit('Prerelease flag does not match version')
+          if manifest['version'] != version:
+              print('No explicit release request for this manifest version')
+              raise SystemExit(0)
+          subprocess.run(['git', 'merge-base', '--is-ancestor', sha, 'HEAD'], check=True)
+          target = json.loads(subprocess.check_output(['git', 'show', f'{sha}:{manifest_path}'], text=True))
+          if target['version'] != version:
+              raise SystemExit('Requested target manifest differs')
+          subprocess.run(['git', 'diff', '--quiet', sha, 'HEAD', '--', 'custom_components/water_accounting', 'hacs.json'], check=True)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print(f'version={version}', file=out)
+              print(f'sha={sha}', file=out)
+              print(f'prerelease={str(req["prerelease"]).lower()}', file=out)
+          PY
+      - name: Publish or verify immutable release
+        if: steps.request.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.request.outputs.version }}
+          TARGET_SHA: ${{ steps.request.outputs.sha }}
+          PRERELEASE: ${{ steps.request.outputs.prerelease }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            actual=$(gh api "repos/$GITHUB_REPOSITORY/commits/$VERSION" --jq .sha)
+            [[ "$actual" == "$TARGET_SHA" ]]
+            [[ "$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == false ]]
+            [[ "$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease)" == "$PRERELEASE" ]]
+            exit 0
+          fi
+          args=(--repo "$GITHUB_REPOSITORY" --target "$TARGET_SHA" --title "$VERSION" --notes "Versioned HACS release of the explicitly approved source $TARGET_SHA.")
+          if git show-ref --verify --quiet "refs/tags/$VERSION"; then
+            [[ "$(git rev-list -n 1 "$VERSION")" == "$TARGET_SHA" ]]
+            args+=(--verify-tag)
+          fi
+          if [[ "$PRERELEASE" == true ]]; then args+=(--prerelease); fi
+          gh release create "$VERSION" "${args[@]}"
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$VERSION" --jq .sha)" == "$TARGET_SHA" ]]
+          gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,targetCommitish
